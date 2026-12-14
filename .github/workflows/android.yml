@@ -1,0 +1,79 @@
+name: Compilar app Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descomprimir el código
+        run: unzip -q mis-macros-app.zip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Instalar dependencias y preparar la web
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+
+      - name: Preparar la firma
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Sin clave de firma: se genera el APK de pruebas."
+          fi
+
+      - name: Compilar
+        working-directory: app/android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$KEYSTORE_PATH" ]; then
+            ./gradlew --no-daemon bundleRelease assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/mis-macros.apk"
+          else
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/mis-macros.apk"
+          fi
+
+      - name: Subir AAB (para Google Play)
+        if: env.KEYSTORE_PATH != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mis-macros-google-play-aab
+          path: app/android/app/build/outputs/bundle/release/*.aab
+
+      - name: Publicar el APK para instalar en el móvil
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: prueba-${{ github.run_number }}
+          name: Mis macros prueba ${{ github.run_number }}
+          prerelease: true
+          files: ${{ runner.temp }}/mis-macros.apk
+          body: Descarga mis-macros.apk en tu Android y ábrelo para instalarlo.
